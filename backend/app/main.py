@@ -998,11 +998,17 @@ def research(task: Task):
             warning = None
 
     except HTTPException as error:
-        if error.status_code != 503:
+        # Search grounding can fail with 502 (for example, an unavailable
+        # model or an empty provider response), 503 (quota/overload), or
+        # 504 (provider timeout). Retry the task without search so the
+        # research agent can still provide a clearly-labeled knowledge-only
+        # overview. This fallback must never be presented as live research.
+        if error.status_code not in (502, 503, 504):
             raise
 
         logger.warning(
-            "Live research search is unavailable; trying clearly-labeled AI-only fallback."
+            "Live research search failed with HTTP %s; trying clearly-labeled AI-only fallback.",
+            error.status_code,
         )
 
         fallback_prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + (
