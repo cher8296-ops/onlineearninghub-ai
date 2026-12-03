@@ -209,13 +209,34 @@ class EndpointContractTests(unittest.TestCase):
         self.assertNotIn("use_search", ask_ai.call_args_list[1].kwargs)
 
     @patch.object(api, "ask_ai")
-    def test_research_does_not_hide_non_quota_errors(self, ask_ai):
-        ask_ai.side_effect = HTTPException(status_code=502, detail="Invalid credentials")
+    def test_research_falls_back_when_live_search_gateway_fails(self, ask_ai):
+        ask_ai.side_effect = [
+            HTTPException(status_code=502, detail="Search gateway failed"),
+            {
+                "answer": "General background overview.",
+                "sources": [],
+                "model": "gemini-3.5-flash-lite",
+                "fallback_used": False,
+            },
+        ]
+
+        result = api.research(api.Task(description="Explain remote work trends"))
+
+        self.assertEqual(
+            result["research_mode"],
+            "AI knowledge fallback (live search unavailable)",
+        )
+        self.assertIn("not been verified", result["warning"])
+        self.assertEqual(ask_ai.call_count, 2)
+
+    @patch.object(api, "ask_ai")
+    def test_research_does_not_hide_authentication_errors(self, ask_ai):
+        ask_ai.side_effect = HTTPException(status_code=401, detail="Invalid credentials")
 
         with self.assertRaises(HTTPException) as raised:
             api.research(api.Task(description="Research this topic"))
 
-        self.assertEqual(raised.exception.status_code, 502)
+        self.assertEqual(raised.exception.status_code, 401)
         ask_ai.assert_called_once()
 
     @patch.object(api, "ask_ai")
