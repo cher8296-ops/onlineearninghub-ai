@@ -14,6 +14,7 @@ from email.utils import parsedate_to_datetime
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
 
@@ -23,13 +24,14 @@ from pydantic import BaseModel, Field
 # ============================================================
 
 APP_NAME = "OnlineEarningHub AI"
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.9.0"
+PROCESS_STARTED_AT = time.monotonic()
 
 API_BASE_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
 )
 
-REQUEST_TIMEOUT_SECONDS = 25
+REQUEST_TIMEOUT_SECONDS = max(5, min(int(os.getenv("AI_REQUEST_TIMEOUT_SECONDS", "20")), 60))
 MAX_PRIMARY_ATTEMPTS = 1
 
 RETRYABLE_HTTP_STATUSES = {
@@ -138,6 +140,9 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
 )
+
+# Compress larger JSON/text responses to reduce mobile data transfer.
+app.add_middleware(GZipMiddleware, minimum_size=700)
 
 
 # ============================================================
@@ -744,6 +749,27 @@ def ask_ai(
 
 
 # ============================================================
+# REQUEST PERFORMANCE TELEMETRY
+# ============================================================
+
+@app.middleware("http")
+async def request_performance_metrics(request, call_next):
+    started = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+    response.headers["X-Process-Time-Ms"] = str(elapsed_ms)
+    # Log route and timing only; never log user prompts or credentials.
+    logger.info(
+        "HTTP request completed. Method=%s Path=%s Status=%s DurationMs=%s",
+        request.method,
+        request.url.path,
+        response.status_code,
+        elapsed_ms,
+    )
+    return response
+
+
+# ============================================================
 # BASIC PER-IP RATE LIMITING (single-instance memory store)
 # ============================================================
 
@@ -859,6 +885,7 @@ def health():
 
     return {
         "status": "healthy",
+        "uptime_seconds": round(time.monotonic() - PROCESS_STARTED_AT, 2),
         "version": APP_VERSION,
         "ai_configured": bool(GEMINI_API_KEY or OPENAI_API_KEY),
         "ai_status": (

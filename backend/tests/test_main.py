@@ -284,6 +284,35 @@ class SecurityHeaderTests(unittest.TestCase):
         self.assertIn("Disallow: /", response.text)
 
 
+class PerformanceOptimizationTests(unittest.TestCase):
+    def test_health_includes_process_uptime(self):
+        result = api.health()
+        self.assertEqual(result["status"], "healthy")
+        self.assertGreaterEqual(result["uptime_seconds"], 0)
+
+    def test_request_timing_header_is_returned(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(api.app) as client:
+            response = client.get("/health")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("x-process-time-ms", response.headers)
+        self.assertGreaterEqual(float(response.headers["x-process-time-ms"]), 0)
+
+    def test_openapi_response_supports_gzip(self):
+        from fastapi.testclient import TestClient
+
+        with TestClient(api.app) as client:
+            response = client.get(
+                "/openapi.json",
+                headers={"Accept-Encoding": "gzip"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("gzip", response.headers.get("content-encoding", ""))
+
+
 class RateLimitSecurityTests(unittest.TestCase):
     def test_ai_endpoint_rate_limit_returns_429_with_retry_headers(self):
         from fastapi.testclient import TestClient
