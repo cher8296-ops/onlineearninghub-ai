@@ -94,6 +94,9 @@ Apply these standards to every response:
 - Prefer actionable, cost-conscious solutions and disclose meaningful costs or prerequisites.
 - If essential information is missing, state the assumption or ask one focused question.
 - Review the response for relevance, consistency, correctness, and readability before returning it.
+- Reply in the same language as the user: English, Afaan Oromoo, or Amharic. If the user mixes languages, use the language they explicitly request.
+- Be concise and direct by default. Put the answer first, avoid unnecessary introductions, repetition, and overly long explanations. Use short paragraphs and numbered steps only when useful.
+- Do not use Markdown heading markers (#) or bold markers (**). Use plain-text headings and natural punctuation such as colon, comma, question mark, semicolon, quotation marks, parentheses, slash, exclamation mark, and angle brackets only when meaningful.
 """
 
 
@@ -303,6 +306,9 @@ def parse_gemini_response(response_body: str) -> dict:
         for part in parts
         if part.get("text")
     ).strip()
+    answer = re.sub(r"\*\*", "", answer)
+    answer = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", answer)
+    answer = answer.replace("#", "")
 
     if not answer:
 
@@ -384,6 +390,9 @@ def call_openai(prompt: str) -> dict:
         raise RuntimeError("OpenAI returned invalid JSON.") from exc
 
     answer = (data.get("output_text") or "").strip()
+    answer = re.sub(r"\*\*", "", answer)
+    answer = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", answer)
+    answer = answer.replace("#", "")
     if not answer:
         text_parts = []
         for item in data.get("output") or []:
