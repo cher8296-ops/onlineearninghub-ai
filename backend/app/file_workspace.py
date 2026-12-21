@@ -1,8 +1,9 @@
 """Temporary-only document extraction endpoints for AI Wollega.
 
-Uploads are processed in memory and are never written to disk or retained.
-The endpoint performs local extraction only; it does not forward file content
-to an external AI provider.
+Uploads are not retained as application files or sent to an AI provider.
+Starlette's multipart parser may temporarily spool larger request bodies to an
+OS temporary file before endpoint-level checks; UploadFile is closed after
+reading so that its temporary spool is released. Extraction itself is local-only.
 """
 from __future__ import annotations
 
