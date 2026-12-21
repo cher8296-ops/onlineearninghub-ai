@@ -17,6 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
+from backend.app.file_workspace import router as file_workspace_router
+
 
 # ============================================================
 # ONLINEEARNINGHUB AI
@@ -143,6 +145,7 @@ app = FastAPI(
 
 # Compress larger JSON/text responses to reduce mobile data transfer.
 app.add_middleware(GZipMiddleware, minimum_size=700)
+app.include_router(file_workspace_router)
 
 
 # ============================================================
@@ -780,7 +783,7 @@ _RATE_LIMIT_LOCK = __import__("threading").Lock()
 
 @app.middleware("http")
 async def rate_limit_requests(request, call_next):
-    if request.method != "POST" or request.url.path not in {"/plan", "/write", "/research", "/check", "/video/voice"}:
+    if request.method != "POST" or request.url.path not in {"/plan", "/write", "/research", "/check", "/video/voice", "/files/extract", "/files/spreadsheet"}:
         return await call_next(request)
     now = time.monotonic()
     client_ip = request.client.host if request.client else "unknown"
@@ -843,7 +846,7 @@ async def security_headers(request, call_next):
     )
 
     if request.url.path in {
-        "/plan", "/write", "/research", "/check"
+        "/plan", "/write", "/research", "/check", "/files/extract"
     }:
         response.headers["Cache-Control"] = "no-store"
 
