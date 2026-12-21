@@ -783,7 +783,7 @@ _RATE_LIMIT_LOCK = __import__("threading").Lock()
 
 @app.middleware("http")
 async def rate_limit_requests(request, call_next):
-    if request.method != "POST" or request.url.path not in {"/plan", "/write", "/research", "/check", "/video/voice", "/files/extract"}:
+    if request.method != "POST" or request.url.path not in {"/plan", "/write", "/research", "/check", "/video/voice", "/files/extract", "/files/spreadsheet"}:
         return await call_next(request)
     now = time.monotonic()
     client_ip = request.client.host if request.client else "unknown"
