@@ -148,6 +148,37 @@ app = FastAPI(
 
 # Compress larger JSON/text responses to reduce mobile data transfer.
 app.add_middleware(GZipMiddleware, minimum_size=700)
+
+
+# Reject oversized requests before Starlette parses multipart uploads.
+# Upload endpoints allow the configured file limit plus bounded multipart overhead.
+MAX_UPLOAD_REQUEST_BYTES = 9 * 1024 * 1024
+MAX_JSON_REQUEST_BYTES = 64 * 1024
+
+@app.middleware("http")
+async def request_size_guard(request, call_next):
+    if request.method == "POST":
+        path = request.url.path
+        limit = MAX_UPLOAD_REQUEST_BYTES if path in {"/files/extract", "/files/spreadsheet"} else MAX_JSON_REQUEST_BYTES
+        raw_length = request.headers.get("content-length")
+        if raw_length is not None:
+            try:
+                content_length = int(raw_length)
+            except (TypeError, ValueError):
+                return Response(
+                    content=json.dumps({"detail": "Invalid Content-Length header."}),
+                    status_code=400,
+                    media_type="application/json",
+                    headers={"Cache-Control": "no-store"},
+                )
+            if content_length < 0 or content_length > limit:
+                return Response(
+                    content=json.dumps({"detail": "Request body exceeds the allowed size."}),
+                    status_code=413,
+                    media_type="application/json",
+                    headers={"Cache-Control": "no-store"},
+                )
+    return await call_next(request)
 app.include_router(file_workspace_router)
 
 
