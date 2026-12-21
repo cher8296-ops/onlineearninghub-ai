@@ -108,3 +108,75 @@ jobs:
               raise SystemExit(f"{len(failures)} live endpoint check(s) failed.")
           print("PASS: all four live AI endpoints returned valid outputs.")
           PY
+      - name: Live upload smoke tests (temporary-only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        timeout-minutes: 5
+        env:
+          API_BASE_URL: https://onlineearninghub-ai.onrender.com
+        run: |
+          python -m pip install reportlab openpyxl
+          python - <<'PY'
+          import csv
+          import io
+          import json
+          import os
+          import urllib.request
+          import zipfile
+          from reportlab.pdfgen import canvas
+          from openpyxl import Workbook
+
+          base = os.environ["API_BASE_URL"].rstrip("/")
+
+          pdf = io.BytesIO()
+          canvas_doc = canvas.Canvas(pdf)
+          canvas_doc.drawString(72, 720, "AI Wollega temporary upload test")
+          canvas_doc.save()
+
+          docx = io.BytesIO()
+          document_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+          <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+            <w:body><w:p><w:r><w:t>AI Wollega temporary upload test</w:t></w:r></w:p></w:body>
+          </w:document>"""
+          with zipfile.ZipFile(docx, "w", zipfile.ZIP_DEFLATED) as archive:
+              archive.writestr("[Content_Types].xml", b"<Types/>")
+              archive.writestr("word/document.xml", document_xml)
+
+          csv_data = b"item,amount\nTransport,120\n"
+          workbook = Workbook()
+          sheet = workbook.active
+          sheet.title = "Budget"
+          sheet.append(["item", "amount"])
+          sheet.append(["Transport", 120])
+          xlsx = io.BytesIO()
+          workbook.save(xlsx)
+
+          cases = [
+              ("/files/extract", "sample.pdf", "application/pdf", pdf.getvalue(), "text", "pdf"),
+              ("/files/extract", "sample.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", docx.getvalue(), "text", "docx"),
+              ("/files/extract", "sample.txt", "text/plain", b"AI Wollega temporary upload test", "text", "txt"),
+              ("/files/spreadsheet", "sample.csv", "text/csv", csv_data, "sheets", "csv"),
+              ("/files/spreadsheet", "sample.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsx.getvalue(), "sheets", "xlsx"),
+          ]
+
+          for endpoint, filename, content_type, content, expected_key, expected_format in cases:
+              boundary = "----AIWollegaTemporaryUploadBoundary"
+              body = (
+                  f"--{boundary}\r\n"
+                  f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+                  f"Content-Type: {content_type}\r\n\r\n"
+              ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+              request = urllib.request.Request(
+                  base + endpoint,
+                  data=body,
+                  headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Accept": "application/json"},
+                  method="POST",
+              )
+              with urllib.request.urlopen(request, timeout=45) as response:
+                  result = json.loads(response.read().decode("utf-8"))
+              assert result.get("format") == expected_format, (filename, result)
+              assert result.get("retention") == "not_stored", (filename, result)
+              assert result.get("processing") == "local_extraction_only", (filename, result)
+              assert result.get(expected_key), (filename, result)
+              print(f"PASS {filename}: extracted/previewed; retention=not_stored")
+          print("PASS: all five live upload formats processed without server-side retention.")
+          PY
