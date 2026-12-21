@@ -17,6 +17,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
+from app.request_limits import RequestBodyLimitMiddleware
+
 try:
     from app.file_workspace import router as file_workspace_router
 except ModuleNotFoundError:  # Support repository-root test imports as well as Render's backend rootDir.
@@ -149,6 +151,13 @@ app = FastAPI(
 # Compress larger JSON/text responses to reduce mobile data transfer.
 app.add_middleware(GZipMiddleware, minimum_size=700)
 app.include_router(file_workspace_router)
+
+# Enforce body caps even when clients use chunked transfer without Content-Length.
+app.add_middleware(
+    RequestBodyLimitMiddleware,
+    upload_limit=9 * 1024 * 1024,
+    api_limit=64 * 1024,
+)
 
 
 # ============================================================
@@ -779,38 +788,7 @@ async def request_performance_metrics(request, call_next):
 # BASIC PER-IP RATE LIMITING (single-instance memory store)
 # ============================================================
 
-# Bound declared request sizes before FastAPI/Starlette parses multipart bodies.
-# Render's edge proxy should also enforce a body limit for chunked requests
-# that omit Content-Length; this middleware is an additional application guard.
-MAX_UPLOAD_REQUEST_BYTES = 9 * 1024 * 1024
-MAX_API_REQUEST_BYTES = 64 * 1024
-
-@app.middleware("http")
-async def request_size_guard(request, call_next):
-    if request.method == "POST":
-        limit = MAX_UPLOAD_REQUEST_BYTES if request.url.path in {"/files/extract", "/files/spreadsheet"} else MAX_API_REQUEST_BYTES
-        raw_length = request.headers.get("content-length")
-        if raw_length is not None:
-            try:
-                content_length = int(raw_length)
-            except (TypeError, ValueError):
-                return Response(
-                    content=json.dumps({"detail": "Invalid Content-Length header."}),
-                    status_code=400,
-                    media_type="application/json",
-                    headers={"Cache-Control": "no-store"},
-                )
-            if content_length < 0 or content_length > limit:
-                return Response(
-                    content=json.dumps({"detail": "Request body exceeds the allowed size."}),
-                    status_code=413,
-                    media_type="application/json",
-                    headers={"Cache-Control": "no-store"},
-                )
-    return await call_next(request)
-
-
-RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "300"))
+# Request body size limits are enforced by RequestBodyLimitMiddleware above.\n\nRATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "300"))
 RATE_LIMIT_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_MAX_REQUESTS", "8"))
 _RATE_LIMIT_BUCKETS = {}
 _RATE_LIMIT_LOCK = __import__("threading").Lock()
