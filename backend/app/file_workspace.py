@@ -40,6 +40,10 @@ ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
 MAX_SPREADSHEET_ROWS = 5000
 MAX_SPREADSHEET_COLUMNS = 100
 MAX_SPREADSHEET_SHEETS = 5
+MAX_SPREADSHEET_UNCOMPRESSED_BYTES = 32 * 1024 * 1024
+MAX_SPREADSHEET_ENTRIES = 500
+MAX_SPREADSHEET_CELLS = 50_000
+MAX_SPREADSHEET_TEXT_CHARS = 150_000
 TEXT_MIME_TYPES = {"text/plain", "text/markdown", "application/octet-stream"}
 DOCX_MIME_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -240,6 +244,8 @@ async def extract_spreadsheet(file: UploadFile = File(...)):
             raise HTTPException(status_code=415, detail="CSV MIME type does not match.")
         try:
             text = raw.decode("utf-8-sig")
+            if len(text) > MAX_SPREADSHEET_TEXT_CHARS:
+                raise HTTPException(status_code=413, detail="CSV text exceeds the extraction limit.")
             reader = csv.reader(io.StringIO(text, newline=""))
             rows = []
             for row in reader:
@@ -259,15 +265,25 @@ async def extract_spreadsheet(file: UploadFile = File(...)):
     else:
         if content_type not in {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/zip", "application/octet-stream"} or not raw.startswith(b"PK"):
             raise HTTPException(status_code=415, detail="XLSX signature or MIME type is invalid.")
-        if load_workbook is None:
-            raise HTTPException(status_code=503, detail="XLSX processing is unavailable because the spreadsheet parser is not installed.")
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                infos = archive.infolist()
+                if len(infos) > MAX_SPREADSHEET_ENTRIES:
+                    raise HTTPException(status_code=413, detail="XLSX contains too many archive entries.")
+                if sum(info.file_size for info in infos) > MAX_SPREADSHEET_UNCOMPRESSED_BYTES:
+                    raise HTTPException(status_code=413, detail="XLSX expands beyond the safe processing limit.")
+                if any(info.file_size > 0 and info.file_size / max(info.compress_size, 1) > 100 for info in infos):
+                    raise HTTPException(status_code=413, detail="XLSX has an unsafe compression ratio.")
+            if load_workbook is None:
+                raise HTTPException(status_code=503, detail="XLSX processing is unavailable because the spreadsheet parser is not installed.")
         try:
             workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
             try:
+                cell_count = 0
+                text_count = 0
                 for worksheet in workbook.worksheets[:MAX_SPREADSHEET_SHEETS]:
                     rows = []
                     for row in worksheet.iter_rows(max_row=MAX_SPREADSHEET_ROWS, max_col=MAX_SPREADSHEET_COLUMNS, values_only=True):
-                        rows.append([value.isoformat() if hasattr(value, "isoformat") else value for value in row])
+                        normalized = [value.isoformat() if hasattr(value, "isoformat") else value for value in row]\n                        cell_count += len(normalized)\n                        text_count += sum(len(str(value)) for value in normalized if value is not None)\n                        if cell_count > MAX_SPREADSHEET_CELLS or text_count > MAX_SPREADSHEET_TEXT_CHARS:\n                            raise HTTPException(status_code=413, detail="XLSX data exceeds the safe extraction limit.")\n                        rows.append(normalized)
                     sheets.append({"name": worksheet.title[:80], "rows": len(rows), "columns": max((len(row) for row in rows), default=0), "data": rows})
             finally:
                 workbook.close()
