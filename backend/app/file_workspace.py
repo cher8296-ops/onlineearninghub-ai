@@ -283,7 +283,7 @@ async def extract_spreadsheet(file: UploadFile = File(...)):
                 for worksheet in workbook.worksheets[:MAX_SPREADSHEET_SHEETS]:
                     rows = []
                     for row in worksheet.iter_rows(max_row=MAX_SPREADSHEET_ROWS, max_col=MAX_SPREADSHEET_COLUMNS, values_only=True):
-                        normalized = [value.isoformat() if hasattr(value, "isoformat") else value for value in row]\n                        cell_count += len(normalized)\n                        text_count += sum(len(str(value)) for value in normalized if value is not None)\n                        if cell_count > MAX_SPREADSHEET_CELLS or text_count > MAX_SPREADSHEET_TEXT_CHARS:\n                            raise HTTPException(status_code=413, detail="XLSX data exceeds the safe extraction limit.")\n                        rows.append(normalized)
+                        normalized = [value.isoformat() if hasattr(value, "isoformat") else value for value in row]\n                        while normalized and normalized[-1] is None:\n                            normalized.pop()\n                        cell_count += len(normalized)\n                        text_count += sum(len(str(value)) for value in normalized if value is not None)\n                        if cell_count > MAX_SPREADSHEET_CELLS or text_count > MAX_SPREADSHEET_TEXT_CHARS:\n                            raise HTTPException(status_code=413, detail="XLSX data exceeds the safe extraction limit.")\n                        rows.append(normalized)
                     sheets.append({"name": worksheet.title[:80], "rows": len(rows), "columns": max((len(row) for row in rows), default=0), "data": rows})
             finally:
                 workbook.close()
