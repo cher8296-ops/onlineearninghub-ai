@@ -17,7 +17,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
-from app.request_limits import RequestBodyLimitMiddleware
+try:
+    from app.request_limits import RequestBodyLimitMiddleware
+except ModuleNotFoundError:
+    from backend.app.request_limits import RequestBodyLimitMiddleware
 
 try:
     from app.file_workspace import router as file_workspace_router
