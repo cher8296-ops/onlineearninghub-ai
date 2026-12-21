@@ -17,7 +17,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
-from backend.app.file_workspace import router as file_workspace_router
+try:
+    from app.file_workspace import router as file_workspace_router
+except ModuleNotFoundError:  # Support repository-root test imports as well as Render's backend rootDir.
+    from backend.app.file_workspace import router as file_workspace_router
 
 
 # ============================================================
