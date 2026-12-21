@@ -7,6 +7,7 @@ to an external AI provider.
 from __future__ import annotations
 
 import io
+import csv
 import logging
 import os
 import zipfile
@@ -16,6 +17,11 @@ from xml.etree import ElementTree
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
+
+try:
+    from openpyxl import load_workbook
+except ImportError:  # pragma: no cover
+    load_workbook = None
 
 try:
     from pypdf import PdfReader
@@ -31,6 +37,9 @@ MAX_PDF_PAGES = max(1, min(int(os.getenv("FILE_MAX_PDF_PAGES", "40")), 80))
 MAX_DOCX_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 MAX_DOCX_ENTRIES = 250
 ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt", ".md"}
+MAX_SPREADSHEET_ROWS = 5000
+MAX_SPREADSHEET_COLUMNS = 100
+MAX_SPREADSHEET_SHEETS = 5
 TEXT_MIME_TYPES = {"text/plain", "text/markdown", "application/octet-stream"}
 DOCX_MIME_TYPES = {
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -190,3 +199,83 @@ async def extract_document(file: UploadFile = File(...)):
         content=result,
         headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"},
     )
+
+
+def _spreadsheet_result(filename: str, file_format: str, sheets: list[dict[str, Any]], size: int) -> JSONResponse:
+    return JSONResponse(
+        content={
+            "filename": filename,
+            "format": file_format,
+            "size_bytes": size,
+            "sheets": sheets,
+            "sheet_count": len(sheets),
+            "processing": "local_extraction_only",
+            "retention": "not_stored",
+            "notice": "The spreadsheet was processed for this request only. It was not saved or sent to an AI provider. Formula results are read as stored values; formulas are never executed.",
+        },
+        headers={"Cache-Control": "no-store, private", "Pragma": "no-cache"},
+    )
+
+
+@router.post("/files/spreadsheet")
+async def extract_spreadsheet(file: UploadFile = File(...)):
+    """Preview bounded CSV/XLSX data without persisting or executing formulas."""
+    filename = _safe_filename(file.filename)
+    extension = PurePath(filename).suffix.lower()
+    if extension not in {".csv", ".xlsx"}:
+        raise HTTPException(status_code=415, detail="Supported spreadsheet formats: CSV and XLSX.")
+    try:
+        raw = await file.read(MAX_UPLOAD_BYTES + 1)
+    finally:
+        await file.close()
+    if not raw:
+        raise HTTPException(status_code=422, detail="The uploaded spreadsheet is empty.")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Spreadsheet exceeds the upload limit.")
+    size_bytes = len(raw)
+    content_type = (file.content_type or "application/octet-stream").split(";", 1)[0].lower()
+    sheets: list[dict[str, Any]] = []
+    if extension == ".csv":
+        if content_type not in {"text/csv", "text/plain", "application/vnd.ms-excel", "application/octet-stream"}:
+            raise HTTPException(status_code=415, detail="CSV MIME type does not match.")
+        try:
+            text = raw.decode("utf-8-sig")
+            reader = csv.reader(io.StringIO(text, newline=""))
+            rows = []
+            for row in reader:
+                if len(rows) >= MAX_SPREADSHEET_ROWS:
+                    break
+                if len(row) > MAX_SPREADSHEET_COLUMNS:
+                    raise HTTPException(status_code=413, detail="CSV has more than 100 columns.")
+                rows.append(row)
+            if not rows:
+                raise HTTPException(status_code=422, detail="CSV contains no rows.")
+            sheets.append({"name": "CSV", "rows": len(rows), "columns": max(map(len, rows)), "data": rows})
+        except UnicodeDecodeError as exc:
+            raise HTTPException(status_code=415, detail="CSV must use UTF-8 encoding.") from exc
+        except csv.Error as exc:
+            raise HTTPException(status_code=415, detail="CSV is malformed.") from exc
+        fmt = "csv"
+    else:
+        if content_type not in {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/zip", "application/octet-stream"} or not raw.startswith(b"PK"):
+            raise HTTPException(status_code=415, detail="XLSX signature or MIME type is invalid.")
+        if load_workbook is None:
+            raise HTTPException(status_code=503, detail="XLSX processing is unavailable because the spreadsheet parser is not installed.")
+        try:
+            workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            try:
+                for worksheet in workbook.worksheets[:MAX_SPREADSHEET_SHEETS]:
+                    rows = []
+                    for row in worksheet.iter_rows(max_row=MAX_SPREADSHEET_ROWS, max_col=MAX_SPREADSHEET_COLUMNS, values_only=True):
+                        rows.append([value.isoformat() if hasattr(value, "isoformat") else value for value in row])
+                    sheets.append({"name": worksheet.title[:80], "rows": len(rows), "columns": max((len(row) for row in rows), default=0), "data": rows})
+            finally:
+                workbook.close()
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.info("XLSX extraction rejected. ErrorType=%s", type(exc).__name__)
+            raise HTTPException(status_code=415, detail="XLSX is damaged, malformed or unsupported.") from exc
+        fmt = "xlsx"
+    del raw
+    return _spreadsheet_result(filename, fmt, sheets, size_bytes)
