@@ -109,7 +109,7 @@ jobs:
           print("PASS: all four live AI endpoints returned valid outputs.")
           PY
       - name: Live upload smoke tests (temporary-only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         timeout-minutes: 5
         env:
           API_BASE_URL: https://onlineearninghub-ai.onrender.com
