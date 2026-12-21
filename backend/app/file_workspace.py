@@ -265,14 +265,19 @@ async def extract_spreadsheet(file: UploadFile = File(...)):
     else:
         if content_type not in {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/zip", "application/octet-stream"} or not raw.startswith(b"PK"):
             raise HTTPException(status_code=415, detail="XLSX signature or MIME type is invalid.")
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-            infos = archive.infolist()
-            if len(infos) > MAX_SPREADSHEET_ENTRIES:
-                raise HTTPException(status_code=413, detail="XLSX contains too many archive entries.")
-            if sum(info.file_size for info in infos) > MAX_SPREADSHEET_UNCOMPRESSED_BYTES:
-                raise HTTPException(status_code=413, detail="XLSX expands beyond the safe processing limit.")
-            if any(info.file_size > 0 and info.file_size / max(info.compress_size, 1) > 100 for info in infos):
-                raise HTTPException(status_code=413, detail="XLSX has an unsafe compression ratio.")
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                infos = archive.infolist()
+                if len(infos) > MAX_SPREADSHEET_ENTRIES:
+                    raise HTTPException(status_code=413, detail="XLSX contains too many archive entries.")
+                if sum(info.file_size for info in infos) > MAX_SPREADSHEET_UNCOMPRESSED_BYTES:
+                    raise HTTPException(status_code=413, detail="XLSX expands beyond the safe processing limit.")
+                if any(info.file_size > 0 and info.file_size / max(info.compress_size, 1) > 100 for info in infos):
+                    raise HTTPException(status_code=413, detail="XLSX has an unsafe compression ratio.")
+        except HTTPException:
+            raise
+        except (zipfile.BadZipFile, OSError, ValueError) as exc:
+            raise HTTPException(status_code=415, detail="XLSX archive is damaged or malformed.") from exc
         if load_workbook is None:
             raise HTTPException(status_code=503, detail="XLSX processing is unavailable because the spreadsheet parser is not installed.")
         try:
