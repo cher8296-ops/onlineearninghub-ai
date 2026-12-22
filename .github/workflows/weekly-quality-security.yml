@@ -55,9 +55,9 @@ jobs:
               `- Run: ${runUrl}`,
               "",
               "Review the failed job logs, reproduce the failure, add a regression test, and submit a reviewed fix. Do not auto-deploy an unverified repair or change provider credentials.",
-            ].join("\\n");
+            ].join("\n");
             if (duplicate) {
               await github.rest.issues.createComment({ owner, repo, issue_number: duplicate.number, body });
             } else {
-              await github.rest.issues.create({ owner, repo, title, body, labels: ["maintenance", "automated"] });
+              await github.rest.issues.create({ owner, repo, title, body, labels: ["bug", "enhancement"] });
             }
