@@ -1,5 +1,5 @@
 fastapi==0.168.4
-starlette==1.11.2
+starlette==1.6.0
 uvicorn[standard]==0.34.0
 pypdf==7.4.2
 python-multipart==0.0.37
