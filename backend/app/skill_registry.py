@@ -117,4 +117,3 @@ def get_improvement_policy() -> dict:
         ],
         "scope_note": "Skill-pack updates improve prompt guidance and response consistency; they do not retrain model weights.",
     }
-}
