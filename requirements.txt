@@ -1,7 +1,7 @@
-fastapi==0.115.12
+fastapi==0.168.4
 uvicorn[standard]==0.34.0
 SQLAlchemy==2.0.48
 psycopg[binary]==3.2.9
-pypdf==5.9.0
-python-multipart==0.0.20
+pypdf==6.21.4
+python-multipart==0.0.31
 openpyxl==3.1.5
