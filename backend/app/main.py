@@ -18,6 +18,11 @@ from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
 try:
+    from app.skill_registry import SKILL_PACK_VERSION, build_skill_context, get_skill_catalog, get_improvement_policy
+except ModuleNotFoundError:
+    from backend.app.skill_registry import SKILL_PACK_VERSION, build_skill_context, get_skill_catalog, get_improvement_policy
+
+try:
     from app.security_agent import SecurityAgent, SecurityAgentMiddleware
 except ModuleNotFoundError:
     from backend.app.security_agent import SecurityAgent, SecurityAgentMiddleware
@@ -961,6 +966,17 @@ def health():
     }
 
 
+@app.get("/capabilities")
+def capabilities():
+    return {"skill_pack_version": SKILL_PACK_VERSION, "skills": get_skill_catalog(), "improvement_policy": get_improvement_policy()}
+
+
+@app.get("/improvement/status")
+def improvement_status():
+    policy = get_improvement_policy()
+    return {"status": "active", "skill_pack_version": SKILL_PACK_VERSION, "last_code_release": APP_VERSION, "scheduled_review": policy["review_cadence"], "automatic_actions": policy["automatic_actions"], "approval_required_for": policy["approval_required_for"], "note": "Versioned skill guidance is loaded at runtime. Model weights and provider APIs change only through reviewed, tested configuration updates."}
+
+
 @app.get("/agents")
 def agents():
 
@@ -1010,7 +1026,7 @@ def jobs():
 @app.post("/plan")
 def plan(task: Task):
 
-    prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + (
+    prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + build_skill_context(task.description) + "\n\n" + (
         "You are TaskPlanner for OnlineEarningHub AI. "
         "Create a realistic, numbered, step-by-step plan. "
         "Identify risks and distinguish confirmed facts "
@@ -1037,7 +1053,7 @@ def plan(task: Task):
 @app.post("/write")
 def write(task: Task):
 
-    prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + (
+    prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + build_skill_context(task.description) + "\n\n" + (
         "You are WritingAssistant for OnlineEarningHub AI. "
         "Complete the user's writing request professionally. "
         "Use clear and useful language. Do not invent "
@@ -1063,7 +1079,7 @@ def write(task: Task):
 @app.post("/research")
 def research(task: Task):
 
-    prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + (
+    prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + build_skill_context(task.description) + "\n\n" + (
         "You are ResearchAssistant for OnlineEarningHub AI. "
         "Research the topic using live Google Search grounding. "
         "Prioritize authoritative, current sources and compare "
@@ -1104,7 +1120,7 @@ def research(task: Task):
             error.status_code,
         )
 
-        fallback_prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + (
+        fallback_prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + build_skill_context(task.description) + "\n\n" + (
             "You are ResearchAssistant for OnlineEarningHub AI. "
             "Provide a careful research-style overview using your existing knowledge only. "
             "Do not claim to have searched the web, do not present information as current "
@@ -1139,7 +1155,7 @@ def research(task: Task):
 @app.post("/check")
 def check(task: Task):
 
-    prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + (
+    prompt = GLOBAL_QUALITY_STANDARD + "\n\n" + build_skill_context(task.description) + "\n\n" + (
         "You are QualityChecker for OnlineEarningHub AI. "
         "Review the submitted work for clarity, completeness, "
         "and accuracy. List errors, missing information, "
