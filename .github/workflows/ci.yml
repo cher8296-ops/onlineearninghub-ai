@@ -71,17 +71,33 @@ jobs:
                   headers={"Content-Type": "application/json", "Accept": "application/json"},
                   method="POST",
               )
-              try:
-                  with urllib.request.urlopen(request, timeout=180) as response:
-                      result = json.loads(response.read().decode("utf-8"))
-              except urllib.error.HTTPError as error:
-                  detail = error.read().decode("utf-8", errors="replace")[:1000]
-                  failures.append(f"{path}: HTTP {error.code}: {detail}")
-                  print(f"FAIL {path}: HTTP {error.code}: {detail}")
-                  continue
-              except Exception as error:
-                  failures.append(f"{path}: {type(error).__name__}: {error}")
-                  print(f"FAIL {path}: {type(error).__name__}: {error}")
+              result = None
+              for attempt in range(3):
+                  try:
+                      with urllib.request.urlopen(request, timeout=180) as response:
+                          result = json.loads(response.read().decode("utf-8"))
+                      break
+                  except urllib.error.HTTPError as error:
+                      detail = error.read().decode("utf-8", errors="replace")[:1000]
+                      # Retry only transient platform/gateway HTML failures. Do not
+                      # retry structured provider quota/authentication responses.
+                      gateway_failure = (
+                          error.code in (502, 503, 504)
+                          and "application/json" not in error.headers.get("Content-Type", "").lower()
+                      )
+                      if gateway_failure and attempt < 2:
+                          wait = 3 * (attempt + 1)
+                          print(f"RETRY {path}: transient gateway HTTP {error.code}; waiting {wait}s")
+                          time.sleep(wait)
+                          continue
+                      failures.append(f"{path}: HTTP {error.code}: {detail}")
+                      print(f"FAIL {path}: HTTP {error.code}: {detail}")
+                      break
+                  except Exception as error:
+                      failures.append(f"{path}: {type(error).__name__}: {error}")
+                      print(f"FAIL {path}: {type(error).__name__}: {error}")
+                      break
+              if result is None:
                   continue
 
               if not isinstance(result.get(expected_key), str) or not result[expected_key].strip():
