@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   quality-security-review:
@@ -35,3 +36,28 @@ jobs:
       - name: Report review boundary
         run: |
           echo "Review complete. No production code, API key, model setting, or deployment was changed."
+      - name: Open a diagnostic issue when maintenance checks fail
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = "Automated maintenance check failed";
+            const { owner, repo } = context.repo;
+            const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const existing = await github.rest.issues.listForRepo({ owner, repo, state: "open", per_page: 100 });
+            const duplicate = existing.data.find(issue => issue.title === title && !issue.pull_request);
+            const body = [
+              "The scheduled or pull-request maintenance workflow detected a failure.",
+              "",
+              `- Workflow: ${context.workflow}`,
+              `- Branch: ${context.ref}`,
+              `- Commit: ${context.sha}`,
+              `- Run: ${runUrl}`,
+              "",
+              "Review the failed job logs, reproduce the failure, add a regression test, and submit a reviewed fix. Do not auto-deploy an unverified repair or change provider credentials.",
+            ].join("\\n");
+            if (duplicate) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: duplicate.number, body });
+            } else {
+              await github.rest.issues.create({ owner, repo, title, body, labels: ["maintenance", "automated"] });
+            }
