@@ -18,6 +18,11 @@ from fastapi.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, Field
 
 try:
+    from app.security_agent import SecurityAgent, SecurityAgentMiddleware
+except ModuleNotFoundError:
+    from backend.app.security_agent import SecurityAgent, SecurityAgentMiddleware
+
+try:
     from app.file_workspace import router as file_workspace_router
 except ModuleNotFoundError:  # Support repository-root test imports as well as Render's backend rootDir.
     from backend.app.file_workspace import router as file_workspace_router
@@ -148,6 +153,11 @@ app = FastAPI(
 
 # Compress larger JSON/text responses to reduce mobile data transfer.
 app.add_middleware(GZipMiddleware, minimum_size=700)
+
+# Defensive cyber agent: inspect request metadata, detect common web probes,
+# temporarily contain repeat scanners, and never inspect or log user prompt bodies.
+SECURITY_AGENT = SecurityAgent()
+app.add_middleware(SecurityAgentMiddleware, agent=SECURITY_AGENT)
 app.include_router(file_workspace_router)
 
 
@@ -890,6 +900,16 @@ async def security_headers(request, call_next):
 # ============================================================
 # HEALTH AND INFORMATION ENDPOINTS
 # ============================================================
+
+@app.get("/security/status", include_in_schema=False)
+def security_status(request):
+    expected = os.getenv("SECURITY_ADMIN_TOKEN", "").strip()
+    supplied = request.headers.get("x-security-admin-token", "")
+    import hmac
+    if not expected or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=404, detail="Not found.")
+    return SECURITY_AGENT.snapshot()
+
 
 @app.get("/robots.txt", include_in_schema=False)
 def api_robots():
