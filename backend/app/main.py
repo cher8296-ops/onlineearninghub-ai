@@ -39,12 +39,10 @@ except ModuleNotFoundError:  # Support repository-root test imports as well as R
 # ============================================================
 
 APP_NAME = "OnlineEarningHub AI"
-APP_VERSION = "0.9.0"
+APP_VERSION = "1.1.0"
 PROCESS_STARTED_AT = time.monotonic()
 
-API_BASE_URL = (
-    "https://generativelanguage.googleapis.com/v1beta/models/"
-)
+INTERACTIONS_API_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 REQUEST_TIMEOUT_SECONDS = max(5, min(int(os.getenv("AI_REQUEST_TIMEOUT_SECONDS", "20")), 60))
 MAX_PRIMARY_ATTEMPTS = 1
@@ -244,33 +242,53 @@ def get_retry_after(headers) -> float | None:
 # GEMINI REQUEST
 # ============================================================
 
+def choose_thinking_level(prompt: str, use_search: bool = False) -> str:
+    """Allocate deeper reasoning to tasks where correctness matters most."""
+    lowered = prompt.casefold()
+    high_value_terms = (
+        "accounting", "finance", "financial", "audit", "investment",
+        "security", "vulnerability", "code", "debug", "research",
+        "calculate", "calculation", "forecast", "analysis", "compare",
+    )
+    return "high" if use_search or any(term in lowered for term in high_value_terms) else "medium"
+
+
+def should_enable_code_execution(prompt: str) -> bool:
+    """Use the provider sandbox only for explicit computational tasks."""
+    lowered = prompt.casefold()
+    compute_terms = (
+        "calculate", "calculation", "compute", "formula", "statistics",
+        "statistical", "spreadsheet", "data analysis", "forecast",
+        "numerical", "regression", "solve equation", "python code",
+    )
+    return any(term in lowered for term in compute_terms)
+
+
 def make_gemini_request(
     model: str,
     prompt: str,
     use_search: bool = False,
+    use_code_execution: bool = False,
+    thinking_level: str = "medium",
 ):
-
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": prompt}
-                ]
-            }
-        ],
-        "generationConfig": {
-            "temperature": 0.4,
-            "maxOutputTokens": 1200,
-        },
-    }
-
+    """Build a stateless Interactions API request with least-retention defaults."""
+    if thinking_level not in {"low", "medium", "high"}:
+        raise ValueError("Unsupported thinking level.")
+    tools = []
     if use_search:
-        payload["tools"] = [
-            {"google_search": {}}
-        ]
-
-    request = urllib.request.Request(
-        f"{API_BASE_URL}{model}:generateContent",
+        tools.append({"type": "google_search"})
+    if use_code_execution:
+        tools.append({"type": "code_execution"})
+    payload = {
+        "model": model,
+        "input": prompt,
+        "store": False,
+        "generation_config": {"thinking_level": thinking_level},
+    }
+    if tools:
+        payload["tools"] = tools
+    return urllib.request.Request(
+        INTERACTIONS_API_URL,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
@@ -279,103 +297,67 @@ def make_gemini_request(
         method="POST",
     )
 
-    return request
-
-
-# ============================================================
-# GEMINI RESPONSE PARSER
-# ============================================================
 
 def parse_gemini_response(response_body: str) -> dict:
-
+    """Parse Interactions output and URL citations, retaining legacy compatibility."""
     try:
         result = json.loads(response_body)
-
     except json.JSONDecodeError as exc:
-
-        logger.error(
-            "AI provider returned invalid JSON."
-        )
-
+        logger.error("AI provider returned invalid JSON.")
         raise HTTPException(
             status_code=502,
             detail="The AI provider returned an invalid response.",
         ) from exc
 
-    candidates = result.get("candidates") or []
+    sources = []
+    seen_urls = set()
+    text_parts = []
+    for step in result.get("steps") or []:
+        if step.get("type") != "model_output":
+            continue
+        for block in step.get("content") or []:
+            if block.get("type") == "text" and block.get("text"):
+                text_parts.append(block["text"])
+            for annotation in block.get("annotations") or []:
+                if annotation.get("type") == "url_citation":
+                    source_url = annotation.get("url")
+                    if source_url and source_url not in seen_urls:
+                        seen_urls.add(source_url)
+                        sources.append({
+                            "title": annotation.get("title") or "Source",
+                            "url": source_url,
+                        })
 
-    if not candidates:
+    answer = (result.get("output_text") or "\n".join(text_parts)).strip()
+    if not answer:
+        candidates = result.get("candidates") or []
+        if candidates:
+            candidate = candidates[0]
+            parts = (candidate.get("content") or {}).get("parts") or []
+            answer = "\n".join(
+                part.get("text", "") for part in parts if part.get("text")
+            ).strip()
+            grounding = candidate.get("groundingMetadata") or {}
+            for chunk in grounding.get("groundingChunks") or []:
+                web_source = chunk.get("web") or {}
+                source_url = web_source.get("uri")
+                if source_url and source_url not in seen_urls:
+                    seen_urls.add(source_url)
+                    sources.append({
+                        "title": web_source.get("title") or "Source",
+                        "url": source_url,
+                    })
 
-        feedback = result.get("promptFeedback") or {}
-
-        logger.warning(
-            "No AI candidates returned. Reason: %s",
-            feedback.get("blockReason", "unknown"),
-        )
-
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                "The AI could not generate an answer. "
-                "Please try another request."
-            ),
-        )
-
-    candidate = candidates[0]
-
-    parts = (
-        candidate.get("content") or {}
-    ).get("parts") or []
-
-    answer = "\n".join(
-        part.get("text", "")
-        for part in parts
-        if part.get("text")
-    ).strip()
     answer = re.sub(r"\*\*", "", answer)
     answer = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", answer)
     answer = answer.replace("#", "")
-
     if not answer:
-
-        logger.warning(
-            "AI provider returned an empty answer."
-        )
-
+        logger.warning("AI provider returned no usable answer.")
         raise HTTPException(
             status_code=502,
-            detail=(
-                "The AI returned an empty answer. "
-                "Please try again."
-            ),
+            detail="The AI returned an empty answer. Please try again.",
         )
-
-    sources = []
-    seen_urls = set()
-
-    grounding = (
-        candidate.get("groundingMetadata") or {}
-    )
-
-    for chunk in grounding.get("groundingChunks") or []:
-
-        web_source = chunk.get("web") or {}
-
-        source_url = web_source.get("uri")
-
-        if source_url and source_url not in seen_urls:
-
-            seen_urls.add(source_url)
-
-            sources.append({
-                "title": web_source.get("title") or "Source",
-                "url": source_url,
-            })
-
-    return {
-        "answer": answer,
-        "sources": sources,
-    }
+    return {"answer": answer, "sources": sources}
 
 
 # ============================================================
@@ -442,25 +424,31 @@ def call_gemini(
     model: str,
     prompt: str,
     use_search: bool = False,
+    use_code_execution: bool = False,
+    thinking_level: str = "medium",
 ) -> dict:
-
     request = make_gemini_request(
         model,
         prompt,
-        use_search,
+        use_search=use_search,
+        use_code_execution=use_code_execution,
+        thinking_level=thinking_level,
     )
-
     with urllib.request.urlopen(
         request,
         timeout=REQUEST_TIMEOUT_SECONDS,
     ) as response:
-
-        body = response.read().decode(
-            "utf-8",
-            errors="replace",
-        )
-
-    return parse_gemini_response(body)
+        body = response.read().decode("utf-8", errors="replace")
+    result = parse_gemini_response(body)
+    result["api_interface"] = "interactions"
+    result["tools_used"] = [
+        tool for tool, enabled in (
+            ("google_search", use_search),
+            ("code_execution", use_code_execution),
+        ) if enabled
+    ]
+    result["thinking_level"] = thinking_level
+    return result
 
 
 # ============================================================
@@ -531,6 +519,9 @@ def ask_ai(
             detail="No valid AI model is configured.",
         )
 
+    thinking_level = choose_thinking_level(prompt, use_search=use_search)
+    use_code_execution = should_enable_code_execution(prompt)
+
     last_status = None
     last_reason = "temporary provider failure"
 
@@ -554,7 +545,9 @@ def ask_ai(
                 result = call_gemini(
                     model,
                     prompt,
-                    use_search,
+                    use_search=use_search,
+                    use_code_execution=use_code_execution,
+                    thinking_level=thinking_level,
                 )
 
                 logger.info(
@@ -949,6 +942,8 @@ def health():
         "status": "healthy",
         "uptime_seconds": round(time.monotonic() - PROCESS_STARTED_AT, 2),
         "version": APP_VERSION,
+        "ai_api_interface": "Gemini Interactions API (stateless)",
+        "primary_model": GEMINI_MODEL,
         "ai_configured": bool(GEMINI_API_KEY or OPENAI_API_KEY),
         "ai_status": (
             "configured" if (GEMINI_API_KEY or OPENAI_API_KEY) else "not_configured"
@@ -968,7 +963,19 @@ def health():
 
 @app.get("/capabilities")
 def capabilities():
-    return {"skill_pack_version": SKILL_PACK_VERSION, "skills": get_skill_catalog(), "improvement_policy": get_improvement_policy()}
+    return {
+        "skill_pack_version": SKILL_PACK_VERSION,
+        "skills": get_skill_catalog(),
+        "ai_runtime": {
+            "api_interface": "Gemini Interactions API",
+            "primary_model": GEMINI_MODEL,
+            "fallback_models": [GEMINI_FALLBACK_MODEL, GEMINI_EMERGENCY_MODEL],
+            "stateless_provider_requests": True,
+            "adaptive_thinking": ["medium", "high"],
+            "tools": ["Google Search grounding", "sandboxed code execution for computational tasks"],
+        },
+        "improvement_policy": get_improvement_policy(),
+    }
 
 
 @app.get("/improvement/status")
@@ -1102,9 +1109,15 @@ def research(task: Task):
                 "Live Google Search grounding was unavailable. "
                 "This answer uses an independent AI provider and has not been verified against current web sources."
             )
-        else:
+        elif result.get("sources"):
             research_mode = "Live Google Search grounding"
             warning = None
+        else:
+            research_mode = "Search requested; no verifiable citations returned"
+            warning = (
+                "The search tool was requested, but the provider returned no URL citations. "
+                "Treat time-sensitive claims as unverified."
+            )
 
     except HTTPException as error:
         # Search grounding can fail with 502 (for example, an unavailable
