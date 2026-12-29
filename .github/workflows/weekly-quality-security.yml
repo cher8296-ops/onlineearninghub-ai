@@ -38,7 +38,7 @@ jobs:
           echo "Review complete. No production code, API key, model setting, or deployment was changed."
       - name: Open a diagnostic issue when maintenance checks fail
         if: failure()
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const title = "Automated maintenance check failed";
